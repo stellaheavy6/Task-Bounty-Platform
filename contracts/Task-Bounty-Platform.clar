@@ -11,6 +11,7 @@
 (define-constant err-already-submitted (err u108))
 (define-constant err-submission-not-found (err u109))
 (define-constant err-cannot-submit-own-task (err u110))
+(define-constant err-invalid-category (err u111))
 
 (define-data-var next-task-id uint u1)
 (define-data-var next-submission-id uint u1)
@@ -27,6 +28,7 @@
         status: (string-ascii 20),
         winner: (optional principal),
         created-at: uint,
+        category: uint,
     }
 )
 
@@ -57,6 +59,16 @@
 (define-map user-submission-count
     { user: principal }
     { count: uint }
+)
+
+(define-map category-names
+    { category-id: uint }
+    { name: (string-ascii 50) }
+)
+
+(define-map tasks-by-category
+    { category: uint }
+    { task-ids: (list 1000 uint) }
 )
 
 (define-read-only (get-task (task-id uint))
@@ -100,6 +112,20 @@
     (default-to u0 (get count (map-get? user-submission-count { user: user })))
 )
 
+(define-read-only (get-category-name (category-id uint))
+    (map-get? category-names { category-id: category-id })
+)
+
+(define-read-only (get-tasks-by-category (category uint))
+    (default-to (list)
+        (get task-ids (map-get? tasks-by-category { category: category }))
+    )
+)
+
+(define-read-only (is-valid-category (category-id uint))
+    (is-some (get-category-name category-id))
+)
+
 (define-read-only (calculate-platform-fee (amount uint))
     (/ (* amount (var-get platform-fee-percentage)) u10000)
 )
@@ -119,14 +145,17 @@
         (title (string-ascii 100))
         (description (string-ascii 500))
         (deadline uint)
+        (category uint)
     )
     (let (
             (task-id (var-get next-task-id))
             (bounty (stx-get-balance tx-sender))
             (current-height burn-block-height)
+            (current-tasks (get-tasks-by-category category))
         )
         (asserts! (> bounty u0) err-invalid-amount)
         (asserts! (> deadline current-height) err-invalid-amount)
+        (asserts! (is-valid-category category) err-invalid-category)
         (try! (stx-transfer? bounty tx-sender (as-contract tx-sender)))
         (map-set tasks { task-id: task-id } {
             creator: tx-sender,
@@ -137,8 +166,13 @@
             status: "open",
             winner: none,
             created-at: current-height,
+            category: category,
         })
         (map-set user-task-count { user: tx-sender } { count: (+ (get-user-task-count tx-sender) u1) })
+        (map-set tasks-by-category { category: category } { task-ids: (unwrap! (as-max-len? (append current-tasks task-id) u1000)
+            err-invalid-amount
+        ) }
+        )
         (var-set next-task-id (+ task-id u1))
         (ok task-id)
     )
@@ -276,6 +310,19 @@
     (begin
         (asserts! (is-eq tx-sender contract-owner) err-owner-only)
         (try! (as-contract (stx-transfer? amount tx-sender contract-owner)))
+        (ok true)
+    )
+)
+
+(define-public (create-category
+        (category-id uint)
+        (name (string-ascii 50))
+    )
+    (begin
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (asserts! (is-none (get-category-name category-id)) err-already-exists)
+        (map-set category-names { category-id: category-id } { name: name })
+        (map-set tasks-by-category { category: category-id } { task-ids: (list) })
         (ok true)
     )
 )
