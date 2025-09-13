@@ -71,6 +71,29 @@
     { task-ids: (list 1000 uint) }
 )
 
+(define-map user-reputation
+    { user: principal }
+    {
+        score: uint,
+        total-completed: uint,
+        total-rejected: uint,
+        total-earned: uint,
+        success-rate: uint,
+    }
+)
+
+(define-map user-performance-history
+    {
+        user: principal,
+        task-id: uint,
+    }
+    {
+        outcome: (string-ascii 20),
+        bounty-amount: uint,
+        completion-time: uint,
+    }
+)
+
 (define-read-only (get-task (task-id uint))
     (map-get? tasks { task-id: task-id })
 )
@@ -138,6 +161,57 @@
     (match (get-task task-id)
         task-data (>= burn-block-height (get deadline task-data))
         false
+    )
+)
+
+(define-read-only (get-user-reputation (user principal))
+    (default-to {
+        score: u0,
+        total-completed: u0,
+        total-rejected: u0,
+        total-earned: u0,
+        success-rate: u0,
+    }
+        (map-get? user-reputation { user: user })
+    )
+)
+
+(define-read-only (get-user-performance-history
+        (user principal)
+        (task-id uint)
+    )
+    (map-get? user-performance-history {
+        user: user,
+        task-id: task-id,
+    })
+)
+
+(define-read-only (calculate-reputation-score
+        (total-completed uint)
+        (total-rejected uint)
+        (total-earned uint)
+    )
+    (let (
+            (base-score (* total-completed u100))
+            (penalty (* total-rejected u50))
+            (bonus (/ total-earned u1000000))
+        )
+        (if (> base-score penalty)
+            (+ (- base-score penalty) bonus)
+            u0
+        )
+    )
+)
+
+(define-read-only (calculate-success-rate
+        (total-completed uint)
+        (total-rejected uint)
+    )
+    (let ((total-submissions (+ total-completed total-rejected)))
+        (if (> total-submissions u0)
+            (/ (* total-completed u10000) total-submissions)
+            u0
+        )
     )
 )
 
@@ -243,6 +317,35 @@
         (map-set submissions { submission-id: submission-id }
             (merge submission-data { status: "approved" })
         )
+        (let (
+                (submitter (get submitter submission-data))
+                (current-rep (get-user-reputation submitter))
+                (new-completed (+ (get total-completed current-rep) u1))
+                (new-earned (+ (get total-earned current-rep) winner-amount))
+                (new-success-rate (calculate-success-rate new-completed
+                    (get total-rejected current-rep)
+                ))
+                (new-score (calculate-reputation-score new-completed
+                    (get total-rejected current-rep) new-earned
+                ))
+                (completion-time (- burn-block-height (get submitted-at submission-data)))
+            )
+            (map-set user-reputation { user: submitter } {
+                score: new-score,
+                total-completed: new-completed,
+                total-rejected: (get total-rejected current-rep),
+                total-earned: new-earned,
+                success-rate: new-success-rate,
+            })
+            (map-set user-performance-history {
+                user: submitter,
+                task-id: task-id,
+            } {
+                outcome: "approved",
+                bounty-amount: winner-amount,
+                completion-time: completion-time,
+            })
+        )
         (ok true)
     )
 )
@@ -261,6 +364,34 @@
         (asserts! (is-eq (get status submission-data) "pending") err-not-found)
         (map-set submissions { submission-id: submission-id }
             (merge submission-data { status: "rejected" })
+        )
+        (let (
+                (submitter (get submitter submission-data))
+                (current-rep (get-user-reputation submitter))
+                (new-rejected (+ (get total-rejected current-rep) u1))
+                (new-success-rate (calculate-success-rate (get total-completed current-rep)
+                    new-rejected
+                ))
+                (new-score (calculate-reputation-score (get total-completed current-rep)
+                    new-rejected (get total-earned current-rep)
+                ))
+                (completion-time (- burn-block-height (get submitted-at submission-data)))
+            )
+            (map-set user-reputation { user: submitter } {
+                score: new-score,
+                total-completed: (get total-completed current-rep),
+                total-rejected: new-rejected,
+                total-earned: (get total-earned current-rep),
+                success-rate: new-success-rate,
+            })
+            (map-set user-performance-history {
+                user: submitter,
+                task-id: task-id,
+            } {
+                outcome: "rejected",
+                bounty-amount: u0,
+                completion-time: completion-time,
+            })
         )
         (ok true)
     )
@@ -325,4 +456,38 @@
         (map-set tasks-by-category { category: category-id } { task-ids: (list) })
         (ok true)
     )
+)
+
+(define-public (update-user-reputation-manual
+        (user principal)
+        (score uint)
+        (total-completed uint)
+        (total-rejected uint)
+        (total-earned uint)
+    )
+    (begin
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (let ((success-rate (calculate-success-rate total-completed total-rejected)))
+            (map-set user-reputation { user: user } {
+                score: score,
+                total-completed: total-completed,
+                total-rejected: total-rejected,
+                total-earned: total-earned,
+                success-rate: success-rate,
+            })
+        )
+        (ok true)
+    )
+)
+
+(define-read-only (get-user-reputation-score (user principal))
+    (get score (get-user-reputation user))
+)
+
+(define-read-only (get-user-success-rate (user principal))
+    (get success-rate (get-user-reputation user))
+)
+
+(define-read-only (get-user-total-earned (user principal))
+    (get total-earned (get-user-reputation user))
 )
